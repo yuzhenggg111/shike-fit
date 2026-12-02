@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-title" content="轻脂航海图">
   <meta name="description" content="基于体重的本地减脂饮食助手">
   <title>轻脂航海图 · 减脂助手</title>
-  <link rel="manifest" href="manifest.webmanifest?v=20261109-habits">
+  <link rel="manifest" href="manifest.webmanifest?v=20261202-upgrade">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="styles.css?v=20261109-habits">
+  <link rel="stylesheet" href="styles.css?v=20261202-upgrade">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -172,6 +172,7 @@
               <div><dt>智能调整</dt><dd id="formula-modifier">0 g 碳水</dd></div>
               <div><dt>今日热量</dt><dd id="formula-calories">— kcal</dd></div>
             </dl>
+            <p class="health-warning" id="safety-warning" hidden></p>
             <button class="button button-ghost full-width" type="button" data-open-settings>修改身体与运动资料</button>
           </aside>
         </div>
@@ -212,7 +213,25 @@
               <span>今天的状态备注</span>
               <textarea id="day-note" rows="4" placeholder="例如：训练后很饿、晚餐应酬、睡眠不足……"></textarea>
             </label>
-            <button class="button button-ghost full-width" type="button" id="save-day-note">保存今日备注</button>
+            <div class="daily-context-grid">
+              <label class="field"><span>昨晚睡眠（小时）</span><input id="day-sleep" type="number" min="0" max="24" step="0.5" placeholder="例如 7"></label>
+              <label class="field"><span>今日步数</span><input id="day-steps" type="number" min="0" max="100000" step="100" placeholder="例如 8000"></label>
+              <label class="field"><span>精力状态</span>
+                <select id="day-energy">
+                  <option value="normal">正常</option>
+                  <option value="high">充沛</option>
+                  <option value="low">疲惫</option>
+                </select>
+              </label>
+              <label class="field"><span>整体饥饿感</span>
+                <select id="day-hunger">
+                  <option value="normal">正常</option>
+                  <option value="high">明显饥饿</option>
+                  <option value="low">不饿</option>
+                </select>
+              </label>
+            </div>
+            <button class="button button-ghost full-width" type="button" id="save-day-note">保存今日状态</button>
           </aside>
         </div>
       </section>
@@ -376,6 +395,31 @@
               <option value="snack">加餐</option>
             </select>
           </label>
+          <label class="field">
+            <span>用餐时间</span>
+            <input id="meal-time" type="time">
+          </label>
+          <label class="field">
+            <span>用餐场景</span>
+            <select id="meal-source">
+              <option value="canteen">食堂</option>
+              <option value="takeout">外卖</option>
+              <option value="cooking">自己做饭</option>
+              <option value="package">包装食品</option>
+              <option value="restaurant">餐厅</option>
+              <option value="other">其他</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>餐前饥饿感</span>
+            <select id="meal-hunger">
+              <option value="normal">正常</option>
+              <option value="very_hungry">很饿</option>
+              <option value="slightly_hungry">有点饿</option>
+              <option value="not_hungry">不饿</option>
+              <option value="craving">嘴馋/情绪性进食</option>
+            </select>
+          </label>
         </div>
 
         <div class="photo-dropzone" id="photo-dropzone">
@@ -396,6 +440,26 @@
           <textarea id="meal-description" rows="3" placeholder="可写品牌、食物名称、包装净含量和实际吃掉的份量。例如：某品牌香辣鸡腿堡 1 个，净含量 180 g，吃完了；或食堂红烧肉约 6 块，配 150 g 米饭。"></textarea>
           <small>有营养成分表时优先按标签计算；没有标签时由 AI 根据食材、餐具和文字份量估算。</small>
         </label>
+
+        <details class="nutrition-label-tool">
+          <summary>有包装营养成分表？按标签精确计算</summary>
+          <p>适用于包装食品、速食、饮料和带营养标签的零食。营养成分表请按每 100 g 或每 100 ml 填写。</p>
+          <div class="label-calculator-grid">
+            <label class="field"><span>商品名称</span><input id="label-product-name" type="text" placeholder="例如：某品牌自热米饭"></label>
+            <label class="field"><span>整包净含量（g/ml）</span><input id="label-net-weight" type="number" min="1" step="0.1" placeholder="例如：320"></label>
+            <label class="field"><span>本次实际吃了多少（g/ml）</span><input id="label-consumed" type="number" min="0" step="0.1" placeholder="例如：220"></label>
+            <label class="field"><span>每 100 g/ml 蛋白质</span><input id="label-protein" type="number" min="0" step="0.1"></label>
+            <label class="field"><span>每 100 g/ml 碳水</span><input id="label-carbs" type="number" min="0" step="0.1"></label>
+            <label class="field"><span>每 100 g/ml 脂肪</span><input id="label-fat" type="number" min="0" step="0.1"></label>
+          </div>
+          <button class="button button-ghost" type="button" id="calculate-label-food">按实际食用量计算并加入</button>
+        </details>
+
+        <div class="recent-meals-block" id="recent-meals-block" hidden>
+          <span class="eyebrow">QUICK REPEAT</span>
+          <p>点击最近吃过的餐食，直接复用食物和营养数据。</p>
+          <div class="recent-meal-chips" id="recent-meal-chips"></div>
+        </div>
 
         <div class="ai-action-row">
           <button class="button button-primary" type="button" id="analyze-meal">
@@ -496,6 +560,8 @@
             </label>
             <label class="field"><span>身高（cm）</span><input id="profile-height" type="number" min="120" max="230" step="0.1"></label>
             <label class="field"><span>当前体重（kg）</span><input id="profile-weight" type="number" min="25" max="300" step="0.1"></label>
+            <label class="field"><span>年龄</span><input id="profile-age" type="number" min="14" max="100" step="1"></label>
+            <label class="field"><span>平均每日步数</span><input id="profile-steps" type="number" min="0" max="100000" step="500"></label>
             <label class="field"><span>目标体重（kg）</span><input id="profile-goal-weight" type="number" min="25" max="300" step="0.1"></label>
             <label class="field"><span>每周运动时长（小时）</span><input id="profile-exercise" type="number" min="0" max="40" step="0.5"></label>
           </div>
@@ -568,6 +634,7 @@
             <button class="button button-primary" type="button" id="save-ai-config">保存 AI 配置并测试</button>
             <button class="text-button danger-text" type="button" id="clear-ai-config">移除设备上的 Key</button>
           </div>
+          <p class="section-description" id="ai-usage-status">本机累计 AI 请求 0 次</p>
           <p class="form-message" id="ai-config-message"></p>
         </section>
 
@@ -587,8 +654,8 @@
           </div>
           <div class="rule-list">
             <div><span>01</span><p>每次更新体重后，按新体重重新计算三大营养素。</p></div>
-            <div><span>02</span><p>近 7 天下降不足 0.25% 且记录不少于 4 天，碳水自动下调 20 g。</p></div>
-            <div><span>03</span><p>下降超过 1.2% 或出现体重下降过快，碳水自动回升 20 g。</p></div>
+            <div><span>02</span><p>过去 14–21 天至少有 3 次体重，并使用趋势斜率判断，避免单日水分波动误导。</p></div>
+            <div><span>03</span><p>趋势下降不足 0.25% 且饮食记录不少于 4 天，碳水下调 20 g；下降超过 1.2% 则回升 20 g。</p></div>
             <div><span>04</span><p>所有自动调整都可以在体重页一键恢复为视频基线。</p></div>
           </div>
         </section>
@@ -598,10 +665,14 @@
             <div><span class="eyebrow">YOUR DATA</span><h3>数据管理</h3></div>
           </div>
           <p class="settings-copy">饮食、照片、体重与备注默认只保存在当前浏览器。建议每周导出一次备份。</p>
+          <p class="storage-status" id="storage-status">正在计算本地空间…</p>
           <div class="inline-actions">
-            <button class="button button-ghost" type="button" id="export-data">导出备份</button>
+            <button class="button button-ghost" type="button" id="export-data">导出完整备份</button>
+            <button class="button button-ghost" type="button" id="export-light-data">导出无照片备份</button>
             <button class="button button-ghost" type="button" id="import-data">导入备份</button>
             <input id="import-file" type="file" accept="application/json" hidden>
+            <button class="text-button" type="button" id="restore-emergency-backup">恢复应急备份</button>
+            <button class="text-button" type="button" id="cleanup-old-photos">清理 90 天前照片</button>
             <button class="text-button danger-text" type="button" id="reset-all-data">清空全部数据</button>
           </div>
         </section>
@@ -616,6 +687,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=20261109-habits"></script>
+  <script src="app.js?v=20261202-upgrade"></script>
 </body>
 </html>

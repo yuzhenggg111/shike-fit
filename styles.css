@@ -884,6 +884,16 @@ svg {
   text-align: right;
 }
 
+.health-warning {
+  margin: 0 0 14px;
+  padding: 10px 11px;
+  color: #9a542d;
+  border: 1px solid rgba(239, 139, 111, 0.22);
+  border-radius: 11px;
+  background: rgba(248, 223, 215, 0.62);
+  font-size: 9px;
+}
+
 .view-intro {
   display: flex;
   align-items: flex-end;
@@ -1073,6 +1083,101 @@ svg {
 .field > small {
   color: var(--muted);
   font-size: 9px;
+}
+
+.daily-context-grid,
+.label-calculator-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.nutrition-label-tool {
+  margin: 15px 0;
+  padding: 14px;
+  border: 1px solid rgba(62, 115, 91, 0.14);
+  border-radius: 15px;
+  background: rgba(220, 233, 223, 0.26);
+}
+
+.nutrition-label-tool summary {
+  color: var(--green-2);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.nutrition-label-tool > p,
+.recent-meals-block > p {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.nutrition-label-tool .button {
+  width: 100%;
+}
+
+.recent-meals-block {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.44);
+}
+
+.recent-meal-chips {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.recent-meal-chip {
+  max-width: 100%;
+  padding: 7px 10px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-solid);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.recent-meal-chip:hover {
+  border-color: var(--green-2);
+}
+
+.storage-status {
+  margin: -3px 0 14px;
+  padding: 10px 12px;
+  color: var(--ink-soft);
+  border-radius: 11px;
+  background: rgba(245, 241, 232, 0.73);
+  font-size: 9px;
+}
+
+.toast.with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: auto;
+}
+
+.toast-action {
+  padding: 4px 8px;
+  color: var(--lime);
+  border: 1px solid rgba(199, 219, 114, 0.35);
+  border-radius: 8px;
+  background: transparent;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .weight-summary-grid {
@@ -2494,7 +2599,9 @@ dialog::backdrop {
   .meal-form-top,
   .settings-grid,
   .ai-mode-choice,
-  .install-grid {
+  .install-grid,
+  .daily-context-grid,
+  .label-calculator-grid {
     grid-template-columns: 1fr;
   }
 

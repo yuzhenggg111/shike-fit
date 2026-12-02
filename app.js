@@ -8,12 +8,28 @@
   const DASHSCOPE_AI_KEY = "leanflow-dashscope-key";
   const DEEPSEEK_AI_KEY = "leanflow-deepseek-key";
   const PROXY_TOKEN_KEY = "leanflow-proxy-token";
+  const EMERGENCY_BACKUP_KEY = "leanflow-emergency-backup-v1";
   const DAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
   const MEAL_META = {
     breakfast: { name: "早餐", glyph: "早", accent: "#e7c457" },
     lunch: { name: "午餐", glyph: "午", accent: "#9fbe6f" },
     dinner: { name: "晚餐", glyph: "晚", accent: "#d58d72" },
     snack: { name: "加餐", glyph: "加", accent: "#7fa9b8" }
+  };
+  const SOURCE_META = {
+    canteen: "食堂",
+    takeout: "外卖",
+    cooking: "自己做饭",
+    package: "包装食品",
+    restaurant: "餐厅",
+    other: "其他"
+  };
+  const HUNGER_META = {
+    normal: "正常",
+    very_hungry: "很饿",
+    slightly_hungry: "有点饿",
+    not_hungry: "不饿",
+    craving: "嘴馋/情绪性进食"
   };
 
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -112,6 +128,29 @@
     });
   }
 
+  function writeEmergencyBackup(value) {
+    try {
+      const compact = {
+        ...value,
+        meals: (value.meals || []).map(meal => ({ ...meal, images: [] }))
+      };
+      localStorage.setItem(EMERGENCY_BACKUP_KEY, JSON.stringify({
+        savedAt: new Date().toISOString(),
+        data: compact
+      }));
+    } catch {}
+  }
+
+  function readEmergencyBackup() {
+    try {
+      const payload = JSON.parse(localStorage.getItem(EMERGENCY_BACKUP_KEY) || "null");
+      if (!payload?.data?.profile || !Array.isArray(payload.data.meals)) return null;
+      return payload.data;
+    } catch {
+      return null;
+    }
+  }
+
   function defaultState() {
     const today = localDateString();
     return {
@@ -121,6 +160,8 @@
         sex: "female",
         height: 165,
         weight: 70,
+        age: 20,
+        averageSteps: 6000,
         goalWeight: 62,
         weeklyExerciseHours: 2.5,
         femaleSupport: true,
@@ -131,12 +172,14 @@
         model: "deepseek-flash",
         baseUrl: "https://api.deepseek.com",
         connectionMode: "auto",
-        proxyUrl: ""
+        proxyUrl: "",
+        lastExportAt: null
       },
       weights: [],
       meals: [],
       dayNotes: {},
       habitReports: [],
+      aiUsage: { requests: 0, promptTokens: 0, completionTokens: 0 },
       carbModifier: 0,
       lastAutoAdjustDate: null,
       selectedMealDate: today
@@ -176,6 +219,11 @@
       meals,
       dayNotes: stored.dayNotes && typeof stored.dayNotes === "object" ? stored.dayNotes : {},
       habitReports: Array.isArray(stored.habitReports) ? stored.habitReports : [],
+      aiUsage: {
+        requests: num(stored.aiUsage?.requests),
+        promptTokens: num(stored.aiUsage?.promptTokens),
+        completionTokens: num(stored.aiUsage?.completionTokens)
+      },
       carbModifier: num(stored.carbModifier),
       selectedMealDate: stored.selectedMealDate || base.selectedMealDate
     };
@@ -190,6 +238,7 @@
   const persistedSave = debounce(async () => {
     try {
       await writeStoredState(state);
+      writeEmergencyBackup(state);
     } catch (error) {
       console.error(error);
       showToast("本地保存失败，请检查浏览器存储空间。", true);
@@ -203,6 +252,7 @@
   async function saveStateNow() {
     try {
       await writeStoredState(state);
+      writeEmergencyBackup(state);
     } catch (error) {
       console.error(error);
       showToast("本地保存失败，请先导出备份。", true);
@@ -210,13 +260,54 @@
     }
   }
 
+  function recordAiUsage(usage) {
+    if (!usage) return;
+    state.aiUsage ||= { requests: 0, promptTokens: 0, completionTokens: 0 };
+    state.aiUsage.requests += 1;
+    state.aiUsage.promptTokens += num(usage.prompt_tokens || usage.input_tokens);
+    state.aiUsage.completionTokens += num(usage.completion_tokens || usage.output_tokens);
+    saveState();
+    updateAiUsageStatus();
+  }
+
+  function updateAiUsageStatus() {
+    const element = $("#ai-usage-status");
+    if (!element) return;
+    const usage = state.aiUsage || {};
+    element.textContent = `本机累计 AI 请求 ${num(usage.requests)} 次 · 输入约 ${num(usage.promptTokens)} tokens · 输出约 ${num(usage.completionTokens)} tokens`;
+  }
+
   function showToast(message, isError = false) {
     const toast = $("#toast");
     toast.textContent = message;
+    toast.classList.remove("with-action");
     toast.style.background = isError ? "rgba(131, 53, 45, 0.96)" : "";
     toast.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
+  }
+
+  function showUndoToast(message, actionLabel, action) {
+    const toast = $("#toast");
+    toast.replaceChildren();
+    const text = document.createElement("span");
+    text.textContent = message;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "toast-action";
+    button.textContent = actionLabel;
+    button.addEventListener("click", async () => {
+      clearTimeout(toastTimer);
+      toast.classList.remove("show", "with-action");
+      await action();
+    }, { once: true });
+    toast.append(text, button);
+    toast.style.background = "";
+    toast.classList.add("show", "with-action");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.remove("show", "with-action");
+    }, 6000);
   }
 
   function currentWeight() {
@@ -233,6 +324,10 @@
 
   function getTargets() {
     const weight = currentWeight();
+    const height = num(state.profile.height, 165);
+    const age = clamp(num(state.profile.age, 20), 14, 100);
+    const sexAdjustment = state.profile.sex === "male" ? 5 : state.profile.sex === "female" ? -161 : -78;
+    const estimatedBmr = Math.round(10 * weight + 6.25 * height - 5 * age + sexAdjustment);
     const coefficients = exerciseCoefficients(num(state.profile.weeklyExerciseHours, 2.5));
     const femaleMode = state.profile.sex === "female" && state.profile.femaleSupport;
     const proteinCoefficient = femaleMode
@@ -251,6 +346,8 @@
       protein: Math.round(protein),
       fat: Math.round(fat),
       calories: Math.round(carbs * 4 + protein * 4 + fat * 9),
+      estimatedBmr,
+      safetyWarning: (carbs * 4 + protein * 4 + fat * 9) < Math.max(1200, estimatedBmr * 0.9),
       femaleMode,
       proteinCoefficient,
       fatCoefficient
@@ -310,10 +407,15 @@
     const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
     if (sorted.length < 2) return null;
     const first = sorted[0];
-    const last = sorted.at(-1);
-    const days = daysBetween(first.date, last.date);
-    if (days <= 0) return null;
-    return ((num(last.weight) - num(first.weight)) / num(first.weight)) * (7 / days) * 100;
+    const xValues = sorted.map(entry => daysBetween(first.date, entry.date));
+    const yValues = sorted.map(entry => num(entry.weight));
+    const span = xValues.at(-1);
+    if (span <= 0) return null;
+    const xMean = xValues.reduce((sum, value) => sum + value, 0) / xValues.length;
+    const yMean = yValues.reduce((sum, value) => sum + value, 0) / yValues.length;
+    const numerator = xValues.reduce((sum, x, index) => sum + (x - xMean) * (yValues[index] - yMean), 0);
+    const denominator = xValues.reduce((sum, x) => sum + (x - xMean) ** 2, 0) || 1;
+    return ((numerator / denominator) / yMean) * 7 * 100;
   }
 
   function loggedDaysInRange(dates) {
@@ -414,6 +516,11 @@
     setText("#formula-coefficients", `${targets.coefficients.carbs} / ${targets.proteinCoefficient} / ${targets.fatCoefficient}`);
     setText("#formula-modifier", `${state.carbModifier > 0 ? "+" : ""}${state.carbModifier} g 碳水`);
     setText("#formula-calories", `${targets.calories} kcal`);
+    const safetyWarning = $("#safety-warning");
+    safetyWarning.hidden = !targets.safetyWarning;
+    safetyWarning.textContent = targets.safetyWarning
+      ? `当前目标低于安全参考值。估算基础代谢约 ${targets.estimatedBmr} kcal，建议先提高目标或咨询专业人士。`
+      : "";
   }
 
   function renderMetric(key, actual, target, unit) {
@@ -446,7 +553,7 @@
           <div class="meal-thumb">${image}</div>
           <div class="meal-main">
             <strong>${escapeHtml(meta.name)} · ${escapeHtml(title)}</strong>
-            <p>${totals.calories} kcal${meal.description ? ` · ${escapeHtml(meal.description)}` : ""}</p>
+            <p>${meal.time ? `${escapeHtml(meal.time)} · ` : ""}${totals.calories} kcal${meal.source ? ` · ${escapeHtml(SOURCE_META[meal.source] || meal.source)}` : ""}${meal.description ? ` · ${escapeHtml(meal.description)}` : ""}</p>
           </div>
           <div class="meal-macros" aria-label="营养摘要">
             <span class="p">P ${round(totals.protein, 1)}</span>
@@ -488,7 +595,12 @@
           <b>${round(actual, 1)} / ${round(target)} g</b>
         </div>`;
     }).join("");
-    $("#day-note").value = state.dayNotes[selectedDate]?.note || "";
+    const dayContext = state.dayNotes[selectedDate] || {};
+    $("#day-note").value = dayContext.note || "";
+    $("#day-sleep").value = dayContext.sleepHours ?? "";
+    $("#day-steps").value = dayContext.steps ?? "";
+    $("#day-energy").value = dayContext.energy || "normal";
+    $("#day-hunger").value = dayContext.hunger || "normal";
   }
 
   function renderWeightView() {
@@ -666,9 +778,13 @@
       return {
         date,
         dayType: [0, 6].includes(parseLocalDate(date).getDay()) ? "周末" : "工作日",
+        context: state.dayNotes[date] || {},
         totals,
         meals: dayMeals.map(meal => ({
           type: MEAL_META[meal.type]?.name || "加餐",
+          time: meal.time || "",
+          source: SOURCE_META[meal.source] || "",
+          hunger: HUNGER_META[meal.hunger] || "",
           title: meal.title || "",
           description: meal.description || "",
           items: (meal.items || []).map(item => ({
@@ -683,10 +799,16 @@
     });
 
     const mealTypeCounts = { 早餐: 0, 午餐: 0, 晚餐: 0, 加餐: 0 };
+    const sourceCounts = {};
+    const hungerCounts = {};
     const foodMap = new Map();
     meals.forEach(meal => {
       const typeName = MEAL_META[meal.type]?.name || "加餐";
       mealTypeCounts[typeName] = (mealTypeCounts[typeName] || 0) + 1;
+      const sourceName = SOURCE_META[meal.source] || "未标记";
+      sourceCounts[sourceName] = (sourceCounts[sourceName] || 0) + 1;
+      const hungerName = HUNGER_META[meal.hunger] || "未标记";
+      hungerCounts[hungerName] = (hungerCounts[hungerName] || 0) + 1;
       (meal.items || []).forEach(item => {
         const name = String(item.name || "").trim();
         if (!name) return;
@@ -722,9 +844,11 @@
       personal: {
         sex: state.profile.sex,
         height: state.profile.height,
+        age: state.profile.age,
         currentWeight: round(currentWeight(), 1),
         goalWeight: round(state.profile.goalWeight, 1),
         weeklyExerciseHours: state.profile.weeklyExerciseHours,
+        averageSteps: state.profile.averageSteps,
         targets: getTargets()
       },
       stats: {
@@ -732,6 +856,30 @@
         totalMeals,
         averageMealsPerLoggedDay: loggedDays ? round(totalMeals / loggedDays, 1) : 0,
         mealTypeCounts,
+        sourceCounts,
+        hungerCounts,
+        mealsAfter21: meals.filter(meal => meal.time && meal.time >= "21:00").length,
+        breakfastDays: new Set(meals.filter(meal => meal.type === "breakfast").map(meal => meal.date)).size,
+        sleepAverageHours: (() => {
+          const values = Object.entries(state.dayNotes)
+            .filter(([date]) => date >= startDate && date <= endDate)
+            .map(([, note]) => num(note?.sleepHours))
+            .filter(value => value > 0);
+          return values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length, 1) : null;
+        })(),
+        stepAverage: (() => {
+          const values = Object.entries(state.dayNotes)
+            .filter(([date]) => date >= startDate && date <= endDate)
+            .map(([, note]) => num(note?.steps))
+            .filter(value => value > 0);
+          return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
+        })(),
+        lowEnergyDays: Object.entries(state.dayNotes)
+          .filter(([date, note]) => date >= startDate && date <= endDate && note?.energy === "low")
+          .length,
+        highHungerDays: Object.entries(state.dayNotes)
+          .filter(([date, note]) => date >= startDate && date <= endDate && note?.hunger === "high")
+          .length,
         averagePerLoggedDay: {
           protein: avg("protein"),
           carbs: avg("carbs"),
@@ -922,6 +1070,7 @@
 }
 
 饮食数据：
+注意：stats、frequentFoods 和体重变化覆盖完整分析周期；recentDailyRecords 最多包含最近 30 天的逐餐明细。说明长期规律时不要把最近 30 天的样本误写成完整周期的全部记录。
 ${JSON.stringify(dataset)}`;
 
     const requestBody = {
@@ -952,6 +1101,7 @@ ${JSON.stringify(dataset)}`;
       if (!response.ok) {
         throw new Error(payload.error?.message || payload.message || `${providerName}分析失败（HTTP ${response.status}）`);
       }
+      recordAiUsage(payload.usage);
       const message = payload.choices?.[0]?.message || {};
       const content = message.content || message.reasoning_content || "";
       const text = Array.isArray(content)
@@ -1103,6 +1253,9 @@ ${JSON.stringify(dataset)}`;
       id: null,
       date: state.selectedMealDate || localDateString(),
       type: inferMealType(),
+      time: new Date().toTimeString().slice(0, 5),
+      source: "canteen",
+      hunger: "normal",
       description: "",
       title: "",
       images: [],
@@ -1130,7 +1283,13 @@ ${JSON.stringify(dataset)}`;
     }
     $("#meal-date").value = draftMeal.date;
     $("#meal-type").value = draftMeal.type;
+    $("#meal-time").value = draftMeal.time || "";
+    $("#meal-source").value = draftMeal.source || "canteen";
+    $("#meal-hunger").value = draftMeal.hunger || "normal";
     $("#meal-description").value = draftMeal.description || "";
+    $$(".nutrition-label-tool input").forEach(input => { input.value = ""; });
+    const labelTool = $(".nutrition-label-tool");
+    if (labelTool) labelTool.open = false;
     $("#meal-form-message").textContent = "";
     $("#meal-form-message").className = "form-message";
     $("#analysis-editor").hidden = !draftMeal.items.length;
@@ -1138,6 +1297,7 @@ ${JSON.stringify(dataset)}`;
     $("#meal-dialog .modal-head h2").textContent = meal ? "编辑这一餐" : "记录一餐";
     renderPhotoPreviews();
     renderDraftItems();
+    renderRecentMealChoices(draftMeal.id);
     updateDraftTotals();
     openDialog("meal-dialog");
   }
@@ -1149,6 +1309,29 @@ ${JSON.stringify(dataset)}`;
         <button type="button" data-remove-photo="${index}" aria-label="移除照片">×</button>
       </div>`).join("");
     $("#photo-dropzone").style.display = draftMeal.images.length >= 4 ? "none" : "";
+  }
+
+  function renderRecentMealChoices(excludeId = null) {
+    const seen = new Set();
+    const recent = [...state.meals]
+      .filter(meal => meal.id !== excludeId)
+      .sort((a, b) => {
+        const left = a.updatedAt || a.createdAt || "";
+        const right = b.updatedAt || b.createdAt || "";
+        return right.localeCompare(left);
+      })
+      .filter(meal => {
+        const key = `${meal.title || ""}|${(meal.items || []).map(item => item.name).join(",")}`;
+        if (!key.trim() || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 6);
+    $("#recent-meals-block").hidden = !recent.length;
+    $("#recent-meal-chips").innerHTML = recent.map(meal => {
+      const label = meal.title || (meal.items || []).map(item => item.name).filter(Boolean).slice(0, 3).join("、") || "未命名餐食";
+      return `<button class="recent-meal-chip" type="button" data-repeat-meal="${meal.id}" title="复用这餐">${escapeHtml(label)}</button>`;
+    }).join("");
   }
 
   async function handleFiles(fileList) {
@@ -1423,6 +1606,7 @@ ${JSON.stringify(dataset)}`;
     if (!response.ok) {
       throw new Error(payload.error?.message || payload.message || `OpenAI 请求失败（HTTP ${response.status}）`);
     }
+    recordAiUsage(payload.usage);
     const text = (payload.output || [])
       .flatMap(output => output.content || [])
       .filter(contentItem => contentItem.type === "output_text" && contentItem.text)
@@ -1535,6 +1719,7 @@ ${targetText}
     if (!response.ok) {
       throw new Error(payload.error?.message || payload.message || `${providerName}请求失败（HTTP ${response.status}）`);
     }
+    recordAiUsage(payload.usage);
     const message = payload.choices?.[0]?.message || {};
     const contentValue = message.content || message.reasoning_content || "";
     const text = Array.isArray(contentValue)
@@ -1596,12 +1781,46 @@ ${targetText}
     setTimeout(() => $("#food-items input")?.focus(), 250);
   }
 
+  function calculateLabelFood() {
+    const name = $("#label-product-name").value.trim() || "包装食品";
+    const netWeight = num($("#label-net-weight").value);
+    const consumed = num($("#label-consumed").value) || netWeight;
+    const protein100 = num($("#label-protein").value);
+    const carbs100 = num($("#label-carbs").value);
+    const fat100 = num($("#label-fat").value);
+    if (consumed <= 0) {
+      setFormMessage("meal-form-message", "请填写本次实际吃了多少克或毫升。", true);
+      return;
+    }
+    if (!protein100 && !carbs100 && !fat100) {
+      setFormMessage("meal-form-message", "请至少填写每 100 g/ml 的一项营养数据。", true);
+      return;
+    }
+    const ratio = consumed / 100;
+    const item = defaultFoodItem({
+      name,
+      portion: `实际 ${round(consumed, 1)} g${netWeight ? ` / 整包 ${round(netWeight, 1)} g` : ""}`,
+      protein: protein100 * ratio,
+      carbs: carbs100 * ratio,
+      fat: fat100 * ratio
+    });
+    if (!draftMeal.items.length) draftMeal.items = [];
+    draftMeal.items.push(item);
+    if (!draftMeal.title) draftMeal.title = name;
+    renderDraftItems();
+    setFormMessage("meal-form-message", "已按营养标签和实际食用量计算，并加入识别结果。", false, true);
+    $("#analysis-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   async function saveDraftMeal(event) {
     event.preventDefault();
     if (!draftMeal) return;
     if (!draftMeal.id) draftMeal.id = uid();
     draftMeal.date = $("#meal-date").value || localDateString();
     draftMeal.type = $("#meal-type").value;
+    draftMeal.time = $("#meal-time").value || new Date().toTimeString().slice(0, 5);
+    draftMeal.source = $("#meal-source").value || "other";
+    draftMeal.hunger = $("#meal-hunger").value || "normal";
     draftMeal.description = $("#meal-description").value.trim();
     draftMeal.items = draftMeal.items.filter(item =>
       item.name.trim() || num(item.protein) || num(item.carbs) || num(item.fat)
@@ -1624,14 +1843,20 @@ ${targetText}
     showToast(existingIndex >= 0 ? "这一餐已更新。" : "这一餐已记入今天的饮食。");
   }
 
-  function deleteMeal(id) {
+  async function deleteMeal(id) {
+    const index = state.meals.findIndex(item => item.id === id);
     const meal = state.meals.find(item => item.id === id);
     if (!meal) return;
     if (!confirm(`删除“${MEAL_META[meal.type]?.name || "这一餐"} · ${meal.title || "饮食记录"}”？`)) return;
-    state.meals = state.meals.filter(item => item.id !== id);
-    saveState();
+    state.meals.splice(index, 1);
+    await saveStateNow();
     renderAll();
-    showToast("饮食记录已删除。");
+    showUndoToast("饮食记录已删除。", "撤销", async () => {
+      state.meals.splice(Math.max(0, index), 0, meal);
+      await saveStateNow();
+      renderAll();
+      showToast("饮食记录已恢复。");
+    });
   }
 
   function openWeightDialog() {
@@ -1652,10 +1877,6 @@ ${targetText}
       return;
     }
 
-    const previous = [...state.weights]
-      .filter(entry => entry.date < date)
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .at(-1);
     const existing = state.weights.find(entry => entry.date === date);
     if (existing) {
       existing.weight = weight;
@@ -1671,7 +1892,7 @@ ${targetText}
       });
     }
     state.profile.weight = weight;
-    const adjustment = evaluateWeightAdjustment(previous, { date, weight });
+    const adjustment = evaluateWeightAdjustment(state.weights, { date, weight });
     saveState();
     closeDialog("weight-dialog");
     renderAll();
@@ -1682,20 +1903,32 @@ ${targetText}
     }
   }
 
-  function evaluateWeightAdjustment(previous, current) {
-    if (!previous) return "";
-    const elapsed = daysBetween(previous.date, current.date);
-    if (elapsed < 5 || elapsed > 35) return "";
+  function evaluateWeightAdjustment(entries, current) {
+    const windowStart = addDays(current.date, -21);
+    const trendEntries = [...entries]
+      .filter(entry => entry.date >= windowStart && entry.date <= current.date)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (trendEntries.length < 3) return "";
+    const first = trendEntries[0];
+    const elapsed = daysBetween(first.date, current.date);
+    if (elapsed < 14) return "";
     if (state.lastAutoAdjustDate && daysBetween(state.lastAutoAdjustDate, current.date) < 7) {
       return "体重已保存；距离上次自动调整不足 7 天，今天先不叠加修改。";
     }
-    const weeklyRate = ((num(current.weight) - num(previous.weight)) / num(previous.weight)) * (7 / elapsed) * 100;
+    const xValues = trendEntries.map(entry => daysBetween(first.date, entry.date));
+    const yValues = trendEntries.map(entry => num(entry.weight));
+    const xMean = xValues.reduce((sum, value) => sum + value, 0) / xValues.length;
+    const yMean = yValues.reduce((sum, value) => sum + value, 0) / yValues.length;
+    const numerator = xValues.reduce((sum, x, index) => sum + (x - xMean) * (yValues[index] - yMean), 0);
+    const denominator = xValues.reduce((sum, x) => sum + (x - xMean) ** 2, 0) || 1;
+    const dailySlope = numerator / denominator;
+    const weeklyRate = (dailySlope / yMean) * 7 * 100;
     const adherence = loggedDaysInRange(lastWeekDates(current.date));
     let nextModifier = num(state.carbModifier);
     let message = "";
     if (weeklyRate > -0.25 && adherence >= 4) {
       nextModifier = Math.max(-80, nextModifier - 20);
-      message = `近 ${elapsed} 天下降偏慢，已自动下调 20 g 碳水。`;
+      message = `近 ${elapsed} 天趋势下降偏慢，已自动下调 20 g 碳水。`;
     } else if (weeklyRate < -1.2) {
       nextModifier = Math.min(40, nextModifier + 20);
       message = `近 ${elapsed} 天下降较快，已自动回升 20 g 碳水。`;
@@ -1711,15 +1944,23 @@ ${targetText}
     return "";
   }
 
-  function deleteWeight(id) {
+  async function deleteWeight(id) {
+    const index = state.weights.findIndex(item => item.id === id);
     const entry = state.weights.find(item => item.id === id);
     if (!entry || !confirm(`删除 ${formatShortDate(entry.date)} 的 ${round(entry.weight, 1)} kg 记录？`)) return;
-    state.weights = state.weights.filter(item => item.id !== id);
+    state.weights.splice(index, 1);
     const sorted = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
     state.profile.weight = sorted.length ? num(sorted.at(-1).weight) : state.profile.weight;
-    saveState();
+    await saveStateNow();
     renderAll();
-    showToast("体重记录已删除。");
+    showUndoToast("体重记录已删除。", "撤销", async () => {
+      state.weights.splice(Math.max(0, index), 0, entry);
+      const restored = [...state.weights].sort((a, b) => a.date.localeCompare(b.date));
+      state.profile.weight = restored.length ? num(restored.at(-1).weight) : state.profile.weight;
+      await saveStateNow();
+      renderAll();
+      showToast("体重记录已恢复。");
+    });
   }
 
   function openSettings() {
@@ -1776,6 +2017,8 @@ ${targetText}
     $("#profile-sex").value = state.profile.sex || "female";
     $("#profile-height").value = num(state.profile.height);
     $("#profile-weight").value = round(currentWeight(), 1);
+    $("#profile-age").value = num(state.profile.age, 20);
+    $("#profile-steps").value = num(state.profile.averageSteps, 6000);
     $("#profile-goal-weight").value = num(state.profile.goalWeight);
     $("#profile-exercise").value = num(state.profile.weeklyExerciseHours);
     $("#profile-female-support").checked = Boolean(state.profile.femaleSupport);
@@ -1795,6 +2038,8 @@ ${targetText}
     updateAiModePanels(safeMode);
     updateProviderFields(false);
     updateAiStatus();
+    updateAiUsageStatus();
+    updateStorageStatus();
     setFormMessage("settings-message", "");
   }
 
@@ -1807,6 +2052,8 @@ ${targetText}
       sex: $("#profile-sex").value,
       height: num($("#profile-height").value, state.profile.height),
       weight: newWeight,
+      age: clamp(num($("#profile-age").value, state.profile.age || 20), 14, 100),
+      averageSteps: clamp(num($("#profile-steps").value, state.profile.averageSteps || 6000), 0, 100000),
       goalWeight: num($("#profile-goal-weight").value, state.profile.goalWeight),
       weeklyExerciseHours: clamp(num($("#profile-exercise").value, state.profile.weeklyExerciseHours), 0, 40),
       femaleSupport: $("#profile-female-support").checked
@@ -2039,20 +2286,79 @@ ${targetText}
     showToast("已恢复为视频原始计算基线，不再叠加智能碳水修正。");
   }
 
-  function exportData() {
+  async function exportData(includePhotos = true) {
+    const data = includePhotos
+      ? state
+      : {
+          ...state,
+          meals: state.meals.map(meal => ({ ...meal, images: [] }))
+        };
     const payload = {
       exportedAt: new Date().toISOString(),
       app: "轻脂航海图",
-      version: 1,
-      data: state
+      version: 2,
+      includesPhotos: includePhotos,
+      data
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `轻脂航海图-备份-${localDateString()}.json`;
+    link.download = `轻脂航海图-${includePhotos ? "完整" : "无照片"}-备份-${localDateString()}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 5000);
-    showToast("备份文件已导出。");
+    state.settings.lastExportAt = new Date().toISOString();
+    await saveStateNow();
+    updateStorageStatus();
+    showToast(includePhotos ? "完整备份已导出。" : "无照片备份已导出。");
+  }
+
+  async function updateStorageStatus() {
+    const element = $("#storage-status");
+    if (!element) return;
+    const photoCount = state.meals.reduce((sum, meal) => sum + (meal.images?.length || 0), 0);
+    let usageText = "浏览器未提供存储统计";
+    try {
+      if (navigator.storage?.estimate) {
+        const estimate = await navigator.storage.estimate();
+        const usage = estimate.usage ? `${(estimate.usage / 1024 / 1024).toFixed(1)} MB` : "未知";
+        const quota = estimate.quota ? `${(estimate.quota / 1024 / 1024 / 1024).toFixed(1)} GB` : "未知";
+        usageText = `已用约 ${usage} / 可用约 ${quota}`;
+      }
+    } catch {}
+    const lastExport = state.settings.lastExportAt
+      ? `上次备份：${formatShortDate(localDateString(new Date(state.settings.lastExportAt)))}`
+      : "尚未导出过备份";
+    element.textContent = `${usageText} · 保存照片 ${photoCount} 张 · ${lastExport}`;
+  }
+
+  async function cleanupOldPhotos() {
+    const cutoff = addDays(localDateString(), -90);
+    const oldMeals = state.meals.filter(meal => meal.date < cutoff && meal.images?.length);
+    if (!oldMeals.length) {
+      showToast("没有需要清理的旧照片。");
+      return;
+    }
+    if (!confirm(`将删除 ${oldMeals.reduce((sum, meal) => sum + meal.images.length, 0)} 张 90 天前的照片，营养记录会保留。是否继续？`)) return;
+    oldMeals.forEach(meal => { meal.images = []; });
+    await saveStateNow();
+    renderAll();
+    await updateStorageStatus();
+    showToast("旧照片已清理，饮食数据完整保留。");
+  }
+
+  function maybeRemindBackup() {
+    if (!state.meals.length) return;
+    const oldestMealDate = [...state.meals].sort((a, b) => a.date.localeCompare(b.date))[0]?.date;
+    const lastBackup = state.settings.lastExportAt
+      ? new Date(state.settings.lastExportAt)
+      : null;
+    const daysSinceOldest = oldestMealDate ? daysBetween(oldestMealDate, localDateString()) : 0;
+    const daysSinceBackup = lastBackup ? Math.floor((Date.now() - lastBackup.getTime()) / 86400000) : Infinity;
+    if (daysSinceOldest < 3 || daysSinceBackup < 7) return;
+    const reminderKey = `leanflow-backup-reminder-${localDateString()}`;
+    if (localStorage.getItem(reminderKey)) return;
+    localStorage.setItem(reminderKey, "1");
+    showUndoToast("饮食记录已超过 7 天没有备份。", "立即备份", () => exportData(false));
   }
 
   function importData(file) {
@@ -2071,6 +2377,7 @@ ${targetText}
         await writeStoredState(state);
         populateSettings();
         renderAll();
+        updateStorageStatus();
         closeDialog("settings-dialog");
         showToast("备份已导入。");
       } catch (error) {
@@ -2080,23 +2387,48 @@ ${targetText}
     reader.readAsText(file);
   }
 
+  async function restoreEmergencyBackup() {
+    const backup = readEmergencyBackup();
+    if (!backup) {
+      setFormMessage("settings-message", "当前没有可用的应急备份。", true);
+      return;
+    }
+    if (!confirm("恢复应急备份会覆盖当前饮食和体重记录，照片不会恢复。是否继续？")) return;
+    state = hydrateState(backup);
+    await saveStateNow();
+    populateSettings();
+    renderAll();
+    closeDialog("settings-dialog");
+    showToast("已从应急备份恢复记录，照片未包含在应急备份中。");
+  }
+
   async function resetAllData() {
     if (!confirm("确认清空全部饮食、照片、体重和设置？此操作无法撤销。")) return;
     state = defaultState();
     await writeStoredState(state);
+    localStorage.removeItem(EMERGENCY_BACKUP_KEY);
+    localStorage.removeItem(DIRECT_AI_KEY);
+    localStorage.removeItem(DASHSCOPE_AI_KEY);
+    localStorage.removeItem(DEEPSEEK_AI_KEY);
+    localStorage.removeItem(PROXY_TOKEN_KEY);
+    await checkAiHealth();
     populateSettings();
     renderAll();
     closeDialog("settings-dialog");
     showToast("全部本地数据已清空。");
   }
 
-  function saveDayNote() {
+  async function saveDayNote() {
     const date = state.selectedMealDate || localDateString();
     state.dayNotes[date] = {
       note: $("#day-note").value.trim(),
+      sleepHours: num($("#day-sleep").value) || null,
+      steps: num($("#day-steps").value) || null,
+      energy: $("#day-energy").value || "normal",
+      hunger: $("#day-hunger").value || "normal",
       updatedAt: new Date().toISOString()
     };
-    saveState();
+    await saveStateNow();
     showToast("今日备注已保存。");
   }
 
@@ -2152,6 +2484,23 @@ ${targetText}
       if (removeFood) {
         draftMeal.items.splice(Number(removeFood.dataset.removeFood), 1);
         renderDraftItems();
+        return;
+      }
+      const repeatMealButton = event.target.closest("[data-repeat-meal]");
+      if (repeatMealButton && draftMeal) {
+        const sourceMeal = state.meals.find(meal => meal.id === repeatMealButton.dataset.repeatMeal);
+        if (sourceMeal) {
+          draftMeal.items = JSON.parse(JSON.stringify(sourceMeal.items || []));
+          draftMeal.title = sourceMeal.title || "";
+          draftMeal.description = sourceMeal.description || "";
+          draftMeal.source = sourceMeal.source || "canteen";
+          draftMeal.hunger = sourceMeal.hunger || "normal";
+          $("#meal-description").value = draftMeal.description;
+          $("#meal-source").value = draftMeal.source;
+          $("#meal-hunger").value = draftMeal.hunger;
+          renderDraftItems();
+          setFormMessage("meal-form-message", "已复用这餐的食物和营养数据，可继续修改份量。", false, true);
+        }
       }
     });
 
@@ -2179,6 +2528,7 @@ ${targetText}
 
     $("#analyze-meal").addEventListener("click", analyzeMeal);
     $("#manual-meal").addEventListener("click", manualMealEntry);
+    $("#calculate-label-food").addEventListener("click", calculateLabelFood);
     $("#meal-form").addEventListener("submit", saveDraftMeal);
     $("#weight-form").addEventListener("submit", saveWeight);
     $("#settings-form").addEventListener("submit", saveSettings);
@@ -2240,7 +2590,10 @@ ${targetText}
       input.type = input.type === "password" ? "text" : "password";
       $("#toggle-key-visibility").textContent = input.type === "password" ? "显示" : "隐藏";
     });
-    $("#export-data").addEventListener("click", exportData);
+    $("#export-data").addEventListener("click", () => exportData(true));
+    $("#export-light-data").addEventListener("click", () => exportData(false));
+    $("#cleanup-old-photos").addEventListener("click", cleanupOldPhotos);
+    $("#restore-emergency-backup").addEventListener("click", restoreEmergencyBackup);
     $("#import-data").addEventListener("click", () => $("#import-file").click());
     $("#import-file").addEventListener("change", event => {
       importData(event.target.files?.[0]);
@@ -2272,9 +2625,12 @@ ${targetText}
   }
 
   async function initialize() {
+    let recoveredFromEmergency = false;
     try {
       const stored = await readStoredState();
-      state = hydrateState(stored);
+      const emergency = stored ? null : readEmergencyBackup();
+      state = hydrateState(stored || emergency);
+      recoveredFromEmergency = !stored && Boolean(emergency);
       if (!state.weights.length && num(state.profile.weight)) {
         state.weights.push({
           id: uid(),
@@ -2292,8 +2648,13 @@ ${targetText}
     bindEvents();
     renderAll();
     await checkAiHealth();
+    updateStorageStatus();
+    maybeRemindBackup();
+    if (recoveredFromEmergency) {
+      showToast("主数据库为空，已从本机应急备份恢复饮食记录（不含照片）。");
+    }
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("sw.js?v=20261109-habits").catch(() => {});
+      navigator.serviceWorker.register("sw.js?v=20261202-upgrade").catch(() => {});
     }
   }
 
